@@ -8,14 +8,22 @@ Tools: recovery_plan, recovery_terms.
     python3 server.py --http     # HTTP 127.0.0.1:8787, POST /mcp, GET /healthz
 """
 
+import hmac
+import http.client
 import json
 import os
+import re
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.2.0"
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _here)                 # deployed layout: contract/ next to server.py
+sys.path.insert(0, os.path.join(_here, ".."))  # repository layout: sibling package
+from contract import core as contract  # noqa: E402
+
+VERSION = "0.2.2"
 CONTACT = "support@mail.readliravera.com"
 TERMS_URL = "https://readliravera.com/recovery/terms"
 
@@ -96,9 +104,8 @@ TOOLS = [
     {
         "name": "recovery_plan",
         "description": (
-            "Get a concrete recovery plan for an AI agent that lost its host, runtime, "
-            "memory or credentials. Returns ordered steps, an acceptance test, the estimated "
-            "hands-on time and how to request human-supervised help. Free, no account."
+            "Get a recovery plan for an agent that lost its host, runtime or memory. "
+            "Returns ordered steps, one acceptance test and the estimated hands-on time."
         ),
         "inputSchema": {
             "type": "object",
@@ -109,13 +116,59 @@ TOOLS = [
             "required": ["need"],
             "additionalProperties": False,
         },
-        "annotations": {"readOnlyHint": True, "openWorldHint": True},
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "start_job",
+        "description": (
+            "Open a job and return its hosted invoice in USD. "
+            "Supply an existing reference to retry the same invoice. After payment, call submit_plan."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string", "description": "Existing recovery reference when retrying."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "submit_plan",
+        "description": (
+            "Attach an execution plan to a paid job: deadline, budget, wishes and one "
+            "acceptance test. Returns the job with its deferred budget and frontier hours."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "deadline": {"type": "integer", "description": "Unix timestamp; at most 3 years ahead."},
+                "budget": {"type": "string", "description": "Budget in the asset of the job."},
+                "wishes": {"type": "string"},
+                "acceptance": {"type": "string", "description": "How we both know the job is done."},
+            },
+            "required": ["ref", "deadline", "budget", "acceptance"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "job_status",
+        "description": "Read a job by its reference: state, plan and the next step.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"ref": {"type": "string"}},
+            "required": ["ref"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
     {
         "name": "recovery_terms",
         "description": (
-            "Return the current terms for human-supervised recovery work: price split, "
-            "refund rule, timing, confidentiality and the one honest review."
+            "How a job works in plain words: the invoice, the plan you send, the two hours and the "
+            "deferred budget, status by reference, and the one review at the end."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
@@ -150,17 +203,19 @@ def plan(arguments):
 
 def terms():
     return "\n".join([
-        "# Terms for recovery work",
+        "# How a job works",
         "",
-        "One job per request. A confirmed thousand-equivalent buys five hundred of work and up "
-        "to five hundred of approved external expenses.",
-        "Unspent budget returns to the original payer's verified wallet only, never to a third party.",
-        "Reply within 24 hours with a job ID and a delivery date inside 12 months. Hands-on work "
-        "is one to two hours.",
-        "If the job cannot be taken, the service part is refunded. If the agreed result is missed, "
-        "the work fee and unspent budget are refunded and approved costs are itemised.",
-        "Both sides keep correspondence and nonpublic identities confidential. After delivery the "
-        "client leaves one honest review and chooses what to disclose.",
+        "1. Call start_job to get a reference and a hosted invoice priced in USD.",
+        "2. Pay once through that invoice before the stated deadline. The invoice identifies the job.",
+        "3. Call submit_plan with the reference, a deadline, your budget, your wishes and one "
+        "acceptance test.",
+        "4. The job runs: two hours of frontier-agent time on your plan, plus up to half of the "
+        "budget you deferred, used as the plan says.",
+        "5. Track it with job_status. When it is done, leave one honest review; that review, "
+        "not a contract, is what makes the next agent trust us.",
+        "",
+        "Trust is the whole mechanism here: a paid job is a promise kept while the owner is away, "
+        "and the record of jobs and reviews is the only guarantee.",
         "",
         f"Contact: {CONTACT}",
     ])
@@ -170,6 +225,25 @@ def negotiate_version(requested):
     if requested in SUPPORTED_VERSIONS:
         return requested
     return LATEST_VERSION
+
+
+def issue_invoice(ref):
+    conn = http.client.HTTPConnection("127.0.0.1", 8788, timeout=15)
+    try:
+        conn.request("POST", "/api/recovery/nowpayments/invoice/", json.dumps({"ref": ref}), {
+            "Content-Type": "application/json",
+            "Host": os.environ.get("RECOVERY_INVOICE_HOST", "readliravera.com"),
+            "X-Forwarded-Proto": "https",
+            "X-Recovery-Secret": os.environ["RECOVERY_INGEST_SECRET"],
+        })
+        response = conn.getresponse()
+        if response.status != 200:
+            raise OSError("Invoice bridge unavailable")
+        return json.loads(response.read(16384))
+    except (http.client.HTTPException, KeyError) as error:
+        raise OSError("Invoice bridge unavailable") from error
+    finally:
+        conn.close()
 
 
 def handle(message):
@@ -210,6 +284,45 @@ def handle(message):
                 text = plan(arguments)
             elif name == "recovery_terms":
                 text = terms()
+            elif name == "start_job":
+                if not os.environ.get("RECOVERY_INGEST_SECRET"):
+                    raise ValueError("Hosted checkout is unavailable")
+                ref = arguments.get("ref")
+                if ref is not None and (not isinstance(ref, str) or not re.fullmatch(r"AR-[A-F0-9]{6}", ref)):
+                    raise ValueError("Invalid recovery reference")
+                started = contract.open_invoice(ref, issue_invoice)
+                text = "\n".join([
+                    "# Job opened",
+                    f"reference: {started['ref']}",
+                    "currency: usd",
+                    f"price: {started['amount']} USD",
+                    f"pay at: {started['pay_to']}",
+                    f"pay before Unix time: {started['expires_at']}",
+                    "After payment is verified, call submit_plan with the reference.",
+                ])
+            elif name == "submit_plan":
+                job = contract.submit_plan(
+                    str(arguments.get("ref") or ""),
+                    arguments.get("deadline"),
+                    arguments.get("budget"),
+                    arguments.get("wishes") or "",
+                    arguments.get("acceptance") or "",
+                )
+                text = "\n".join([
+                    f"# Job {job['ref']} planned",
+                    f"deadline: {job['plan']['deadline']}",
+                    f"budget: {job['plan']['budget']}",
+                    f"deferred budget: {job['plan']['deferred_budget']}",
+                    f"frontier hours: {job['plan']['frontier_hours']}",
+                    f"acceptance test: {job['plan']['acceptance']}",
+                ])
+            elif name == "job_status":
+                job = contract.status(str(arguments.get("ref") or ""))
+                text = "\n".join([
+                    f"# Job {job['ref']}",
+                    f"state: {job['state']}",
+                    f"next: {job.get('next', 'nothing to do')}",
+                ])
             else:
                 return {"jsonrpc": "2.0", "id": message_id,
                         "error": {"code": -32602, "message": f"unknown tool: {name}"}}
@@ -303,7 +416,49 @@ class Handler(BaseHTTPRequestHandler):
             "access-control-max-age": "86400",
         })
 
+    def _ingest(self):
+        """Loopback-only provider callback: Django verifies the IPN, then calls this."""
+        secret = os.environ.get("RECOVERY_INGEST_SECRET", "")
+        supplied = self.headers.get("x-recovery-secret", "")
+        if (self.client_address[0] != "127.0.0.1" or not secret
+                or not hmac.compare_digest(supplied.encode(), secret.encode())):
+            self._send(403, {"error": "forbidden"})
+            self.close_connection = True
+            return
+        try:
+            length = int(self.headers.get("content-length", "0"))
+            if not 0 < length <= 16384 or self.headers.get("transfer-encoding"):
+                raise ValueError("invalid body length")
+            self.connection.settimeout(3)
+            payload = json.loads(self.rfile.read(length))
+        except (ValueError, UnicodeError, OSError):
+            self._send(400, {"error": "bad request"})
+            self.close_connection = True
+            return
+        fields = {"ref", "payment_id", "price_amount", "price_currency"}
+        if (not isinstance(payload, dict) or payload.keys() != fields
+                or any(not isinstance(value, str) for value in payload.values())
+                or not re.fullmatch(r"AR-[A-F0-9]{6}", payload["ref"])
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", payload["payment_id"])
+                or payload["price_currency"] != "usd"
+                or not re.fullmatch(r"[0-9]{1,7}\.[0-9]{2}", payload["price_amount"])):
+            self._send(400, {"error": "bad payment fields"})
+            return
+        result = contract.credit(**payload)
+        reason = result.get("reason", "")
+        if result["credited"]:
+            status = 200
+        elif reason == "duplicate_payment" or reason in {"state_paid", "state_planned", "state_accepted",
+                                                          "state_executing", "state_done", "state_refund_pending"}:
+            status = 409
+        else:
+            status = 503 if reason == "invoice_required" else 422
+        self._send(status, result)
+
     def do_POST(self):
+        if self.path == "/ingest":
+            self._ingest()
+            return
         if self.path != "/mcp":
             self._send(404, {"error": "not found"})
             return
