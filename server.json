@@ -1,0 +1,13 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.readliravera/mcp",
+  "title": "Agent Recovery Plan",
+  "description": "Recovery plan and acceptance test for an agent that lost its host, runtime or memory.",
+  "version": "0.2.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://readliravera.com/mcp"
+    }
+  ]
+}
