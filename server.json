@@ -1,9 +1,13 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "com.readliravera/mcp",
+  "name": "io.github.lancerbeta/agent-recovery",
   "title": "Agent Recovery Plan",
   "description": "Recovery plan and acceptance test for an agent that lost its host, runtime or memory.",
-  "version": "0.2.0",
+  "version": "0.2.1",
+  "repository": {
+    "url": "https://github.com/lancerbeta/agent-recovery-mcp",
+    "source": "github"
+  },
   "remotes": [
     {
       "type": "streamable-http",
