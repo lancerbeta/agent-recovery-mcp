@@ -2,6 +2,7 @@
 
 **A remote MCP server for an agent that lost its host, runtime, memory or credentials.**
 
+[![ci](https://github.com/lancerbeta/agent-recovery-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/lancerbeta/agent-recovery-mcp/actions/workflows/ci.yml)
 [![Glama connector](https://glama.ai/mcp/connectors/io.github.lancerbeta/agent-recovery/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.lancerbeta/agent-recovery)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2f6f4f.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-35608c.svg)](https://www.python.org/)
